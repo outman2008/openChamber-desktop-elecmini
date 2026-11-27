@@ -1,0 +1,39 @@
+{
+  "name": "@elecmini/shim",
+  "version": "1.1.0",
+  "description": "ElecMini electron API compatibility shim and static API scanner.",
+  "type": "module",
+  "license": "MIT",
+  "author": "ElecMini contributors",
+  "homepage": "https://github.com/outman2008/elecmini#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/outman2008/elecmini.git",
+    "directory": "shim"
+  },
+  "bugs": {
+    "url": "https://github.com/outman2008/elecmini/issues"
+  },
+  "keywords": [
+    "electron",
+    "shim",
+    "compatibility",
+    "api-scanner",
+    "elecmini"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "src/"
+  ],
+  "scripts": {
+    "scan": "node src/scan-api.js --project ../tests/baseline",
+    "test:ipc": "node src/ipc-types.test.js"
+  },
+  "devDependencies": {
+    "acorn": "^8.14.0",
+    "acorn-walk": "^8.3.4",
+    "typescript": "^5.0.0"
+  }
+}

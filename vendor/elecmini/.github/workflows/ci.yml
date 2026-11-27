@@ -1,0 +1,119 @@
+name: ElecMini CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # ---------- Linux：全量（WebKitGTK + 差分契约 + E2E）----------
+  checks-linux:
+    name: 全套检查（Linux / WebKitGTK）
+    runs-on: ubuntu-22.04 # 对齐最低支持系统（WebKitGTK 2.40+ 基线）
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装系统依赖（WebKitGTK + Electron 运行库 + Xvfb）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb chromium \
+            libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libasound2
+
+      - name: 设置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装根依赖（lint 工具）
+        run: npm install --no-audit --no-fund
+
+      - name: 安装 tests/baseline 依赖（Electron 类型基线 + 差分契约二进制）
+        run: npm --prefix tests/baseline ci --no-audit --no-fund
+
+      - name: 设置 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 配置 cargo 镜像（可选加速）
+        run: mkdir -p ~/.cargo && printf '[source.crates-io]\nreplace-with = "tuna"\n[source.tuna]\nregistry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"\n' > ~/.cargo/config.toml || true
+
+      - name: 运行全套检查
+        run: bash ci/check.sh
+
+      - name: 上传检查报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elecmini-reports-linux
+          path: |
+            compat/results/
+            contract/results/
+            dist/*.json
+          if-no-files-found: ignore
+
+  # ---------- Windows：全套真机 E2E（WebView2）----------
+  # Windows runner 自带交互桌面 + WebView2，无需 xvfb：
+  # 编译 → 门禁真机探测 → 差分契约 → P1/P2 E2E → S4 → 安全加固+平台降级专项。
+  checks-windows:
+    name: 全套检查（Windows / WebView2 真机）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装根依赖
+        run: npm install --no-audit --no-fund
+
+      - name: 安装 tests/baseline 依赖（electron.d.ts + 差分契约 electron.exe）
+        run: npm --prefix tests/baseline ci --no-audit --no-fund
+
+      - name: 设置 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 运行全套检查（含真机 E2E）
+        shell: bash
+        run: bash ci/check.sh
+
+      - name: 上传检查报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: elecmini-reports-windows
+          path: |
+            contract/results/
+            migrate/api-surface/results/
+          if-no-files-found: ignore
+
+  # ---------- macOS：编译 + 静态检查 + 单测（WKWebView）----------
+  checks-macos:
+    name: 编译+单测（macOS / WKWebView）
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装根依赖
+        run: npm install --no-audit --no-fund
+
+      - name: 设置 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 运行检查（E2E 自动跳过）
+        run: bash ci/check.sh

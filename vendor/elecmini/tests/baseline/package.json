@@ -1,0 +1,9 @@
+{
+  "name": "elecmini-fixture-baseline",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.js",
+  "dependencies": {
+    "electron": "^45.4.1"
+  }
+}

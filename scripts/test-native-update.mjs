@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // 指向已构建的 ElecMini SKU 目录；默认仓库内相对路径，可用 OC_SKU_DIR 覆盖。
-const SKU = process.env.OC_SKU_DIR || path.join(ROOT, '..', 'dist-v110-fixed', 'slim-win32-x64');
+const SKU = process.env.OC_SKU_DIR || path.join(ROOT, '..', 'dist', 'slim-win32-x64');
 const APP = path.join(SKU, 'app');
 const NODE = path.join(SKU, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
 

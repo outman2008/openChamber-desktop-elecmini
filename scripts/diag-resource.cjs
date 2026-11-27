@@ -1,6 +1,6 @@
 const path = require('path');
 // 指向已构建的 ElecMini SKU 目录；可用 OC_SKU_DIR 覆盖。
-const SKU = process.env.OC_SKU_DIR || path.join(__dirname, '..', 'dist-v110-fixed', 'slim-win32-x64');
+const SKU = process.env.OC_SKU_DIR || path.join(__dirname, '..', 'dist', 'slim-win32-x64');
 const { resourceUpdater } = require(path.join(SKU, 'runtime/modules/resource-updater.js'));
 
 resourceUpdater.on('resource-checking', () => console.log('CHECKING'));

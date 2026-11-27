@@ -5,6 +5,7 @@ node_modules/
 .test-feeds/
 *.zip
 *.png
+!vendor/**/resources/icons/*.png
 *.log
 
 # 本地状态

@@ -1,0 +1,31 @@
+{
+  "name": "@openchamber/elecmini-desktop",
+  "version": "2.8.0",
+  "private": true,
+  "description": "OpenChamber desktop shell running on ElecMini (system WebView) instead of bundled Chromium",
+  "type": "commonjs",
+  "main": "main.cjs",
+  "author": "OpenChamber",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@openchamber/web": "2.8.0",
+    "extract-zip": "^2.0.1"
+  },
+  "scripts": {
+    "start": "elecmini run .",
+    "build": "node -e \"process.exit(0)\"",
+    "lint": "node -e \"process.exit(0)\"",
+    "test": "node --test test/*.test.cjs",
+    "package:win": "node ./scripts/package-windows.mjs"
+  },
+  "elecmini": {
+    "updaterUI": {
+      "enabled": true,
+        "theme": "light",
+      "position": "bottom-right"
+    }
+  }
+}
