@@ -1,0 +1,14 @@
+diff --git a/packages/ui/src/lib/desktop.ts b/packages/ui/src/lib/desktop.ts
+index 2fc4d5b..a3a920c 100644
+--- a/packages/ui/src/lib/desktop.ts
++++ b/packages/ui/src/lib/desktop.ts
+@@ -86,6 +86,9 @@ export const DEFAULT_DESKTOP_WINDOW_CONTROLS_POSITION: DesktopWindowControlsPosi
+ 
+ export const usesFramelessElectronChrome = (): boolean => {
+   if (!isElectronShell()) return false;
++  // ElecMini always creates decorated native windows, so the desktop shell
++  // reports nativeFrame:true and the app must not render its own title bar.
++  if (getElectronRuntime()?.nativeFrame === true) return false;
+   const platform = getElectronPlatform();
+   if (platform === 'linux') return getElectronRuntime()?.nativeFrame !== true;
+   return platform === 'win32';

@@ -1,0 +1,13 @@
+# 构建产物 / 大文件（本仓库只发布源码与文档）
+dist/
+dist-*/
+node_modules/
+.test-feeds/
+*.zip
+*.png
+*.log
+
+# 本地状态
+.env
+*.local
+.DS_Store

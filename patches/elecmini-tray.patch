@@ -1,0 +1,332 @@
+diff --git a/host/Cargo.toml b/host/Cargo.toml
+index 3d59d88..fb66a10 100644
+--- a/host/Cargo.toml
++++ b/host/Cargo.toml
+@@ -28,3 +28,6 @@ base64 = "0.22"
+ [target.'cfg(target_os = "windows")'.dependencies]
+ webview2-com = "0.38"
+ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
++# P2-D：Windows 原生托盘（tray-icon + muda）与图标解码
++tray-icon = { version = "0.21", default-features = false }
++image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+diff --git a/host/src/main.rs b/host/src/main.rs
+index d6c5f66..58c62c7 100644
+--- a/host/src/main.rs
++++ b/host/src/main.rs
+@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex};
+ mod s4;
+ mod util;
+ 
++#[cfg(target_os = "windows")]
++mod tray;
++
+ use base64::Engine;
+ use serde_json::{json, Value};
+ use tao::{
+@@ -69,6 +72,8 @@ fn main() {
+     let mut quitting = false;
+     let mut protocols: HashMap<String, ProtocolDef> = HashMap::new(); // P2-B
+     let s4state: Arc<Mutex<s4::S4State>> = Arc::new(Mutex::new(s4::S4State::default())); // S4
++    #[cfg(target_os = "windows")]
++    let mut tray_state = tray::TrayState::new(&out);
+ 
+     event_loop.run(move |event, elwt, control_flow| {
+         *control_flow = ControlFlow::Wait;
+@@ -262,11 +267,20 @@ fn main() {
+                         // ===== P2-D：Tray / globalShortcut（平台能力探测，无头环境明确降级）=====
+                         "tray:create" | "tray:setImage" | "tray:setTitle" | "tray:setTooltip"
+                         | "tray:setContextMenu" | "tray:popup" | "tray:destroy" => {
+-                            // tao 0.34 无内置 TrayIcon；tray-icon crate 需 GTK app indicator，
+-                            // 无头 Xvfb 下不可用 → 返回明确降级原因（不静默失败）
+-                            let ok = false;
+-                            if !notify {
+-                                respond(&out, id, json!({ "ok": ok, "reason": "Tray 需 tray-icon/GTK appindicator，当前平台不可用（P2 降级）", "method": method }));
++                            #[cfg(target_os = "windows")]
++                            {
++                                let result = tray_state.handle(&method, &params);
++                                if !notify {
++                                    respond(&out, id, result);
++                                }
++                            }
++                            #[cfg(not(target_os = "windows"))]
++                            {
++                                // 非 Windows 平台仍无 tray-icon/GTK appindicator 依赖，
++                                // 保持明确降级（不静默失败）。
++                                if !notify {
++                                    respond(&out, id, json!({ "ok": false, "reason": "Tray 目前仅 Windows 实现；当前平台保持降级（P2）", "method": method }));
++                                }
+                             }
+                         }
+                         "globalShortcut:register" | "globalShortcut:unregister" | "globalShortcut:unregisterAll" => {
+diff --git a/host/src/tray.rs b/host/src/tray.rs
+new file mode 100644
+index 0000000..69af1d4
+--- /dev/null
++++ b/host/src/tray.rs
+@@ -0,0 +1,195 @@
++//! Windows-native system tray (P2-D upgrade).
++//!
++//! ElecMini's shim always exposed Electron's `Tray` shape, but the host used to
++//! answer every `tray:*` call with `{ok:false, reason:"P2 降级"}`. This module
++//! implements the real thing for Windows with `tray-icon` + `muda`:
++//!
++//! - `tray:create` / `setImage` / `setTooltip` / `setTitle` / `setContextMenu`
++//! - `tray:click` events (`id`, `bounds`) and `tray:menu-click` events
++//!   (`id`, `commandId`)
++//!
++//! Everything runs on the tao event-loop thread, which also pumps the tray's
++//! message-only window. Non-Windows builds keep the documented degraded path.
++
++use std::collections::HashMap;
++use std::io::{self, Write};
++use std::sync::{Arc, Mutex, OnceLock};
++
++use base64::Engine as _;
++use serde_json::{json, Value};
++use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
++use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
++
++type Out = Arc<Mutex<io::Stdout>>;
++
++static OUT: OnceLock<Out> = OnceLock::new();
++
++fn emit(method: &str, params: Value) {
++    let Some(out) = OUT.get() else { return };
++    let message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
++    if let Ok(mut handle) = out.lock() {
++        let _ = writeln!(handle, "{}", message);
++        let _ = handle.flush();
++    }
++}
++
++fn decode_icon(data_url: &str) -> Option<Icon> {
++    let payload = data_url.split_once(',').map(|(_, body)| body).unwrap_or(data_url);
++    let bytes = base64::engine::general_purpose::STANDARD.decode(payload).ok()?;
++    let image = image::load_from_memory(&bytes).ok()?;
++    let rgba = image.to_rgba8();
++    let (width, height) = rgba.dimensions();
++    Icon::from_rgba(rgba.into_raw(), width, height).ok()
++}
++
++fn fallback_icon() -> Option<Icon> {
++    let size = 16u32;
++    let mut pixels = vec![0u8; (size * size * 4) as usize];
++    for px in pixels.chunks_mut(4) {
++        px[0] = 0x4c;
++        px[1] = 0x9a;
++        px[2] = 0xff;
++        px[3] = 0xff;
++    }
++    Icon::from_rgba(pixels, size, size).ok()
++}
++
++fn menu_id(tray_id: &str, command_id: &str) -> MenuId {
++    MenuId::new(format!("{tray_id}|{command_id}"))
++}
++
++fn build_menu(items: &[Value], tray_id: &str) -> Menu {
++    let menu = Menu::new();
++    for (index, item) in items.iter().enumerate() {
++        let kind = item.get("type").and_then(Value::as_str).unwrap_or("normal");
++        if kind == "separator" {
++            let _ = menu.append(&PredefinedMenuItem::separator());
++            continue;
++        }
++        let label = item.get("label").and_then(Value::as_str).unwrap_or("");
++        let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
++        let has_submenu = item
++            .get("submenu")
++            .map(|value| value.is_array() && !value.as_array().map(|a| a.is_empty()).unwrap_or(true))
++            .unwrap_or(false);
++        let command_id = item
++            .get("id")
++            .and_then(Value::as_str)
++            .map(str::to_string)
++            .unwrap_or_else(|| format!("#{index}"));
++        // Nested submenus are not rendered yet; keep the parent visible but
++        // disabled so the layout still communicates its presence.
++        let is_enabled = enabled && !has_submenu;
++        let entry = MenuItem::with_id(menu_id(tray_id, &command_id), label, is_enabled, None);
++        let _ = menu.append(&entry);
++    }
++    menu
++}
++
++pub struct TrayState {
++    icons: HashMap<String, TrayIcon>,
++}
++
++impl TrayState {
++    pub fn new(out: &Out) -> Self {
++        let _ = OUT.set(out.clone());
++        TrayIconEvent::set_event_handler(Some(|event: TrayIconEvent| {
++            if let TrayIconEvent::Click { id, .. } = event {
++                emit("tray:click", json!({ "id": id.0, "bounds": Value::Null }));
++            }
++        }));
++        MenuEvent::set_event_handler(Some(|event: MenuEvent| {
++            let raw = event.id().0.clone();
++            if let Some((tray_id, command_id)) = raw.split_once('|') {
++                emit(
++                    "tray:menu-click",
++                    json!({ "id": tray_id, "commandId": command_id }),
++                );
++            }
++        }));
++        Self { icons: HashMap::new() }
++    }
++
++    pub fn handle(&mut self, method: &str, params: &Value) -> Value {
++        let tray_id = params.get("id").and_then(Value::as_str).unwrap_or("").to_string();
++        match method {
++            "tray:create" => {
++                if tray_id.is_empty() {
++                    return json!({ "ok": false, "reason": "tray id is required" });
++                }
++                if self.icons.contains_key(&tray_id) {
++                    return json!({ "ok": true, "reason": "already created" });
++                }
++                let image = params
++                    .get("image")
++                    .and_then(Value::as_str)
++                    .and_then(decode_icon)
++                    .or_else(fallback_icon);
++                let mut builder = TrayIconBuilder::new()
++                    .with_id(tray_id.clone())
++                    .with_tooltip("OpenChamber");
++                if let Some(icon) = image {
++                    builder = builder.with_icon(icon);
++                }
++                match builder.build() {
++                    Ok(icon) => {
++                        self.icons.insert(tray_id, icon);
++                        json!({ "ok": true })
++                    }
++                    Err(error) => json!({ "ok": false, "reason": error.to_string() }),
++                }
++            }
++            "tray:setImage" => {
++                let Some(icon) = params.get("image").and_then(Value::as_str).and_then(decode_icon) else {
++                    return json!({ "ok": false, "reason": "invalid image" });
++                };
++                match self.icons.get(&tray_id) {
++                    Some(tray) => match tray.set_icon(Some(icon)) {
++                        Ok(()) => json!({ "ok": true }),
++                        Err(error) => json!({ "ok": false, "reason": error.to_string() }),
++                    },
++                    None => json!({ "ok": false, "reason": "tray not found" }),
++                }
++            }
++            "tray:setTooltip" => {
++                let tooltip = params
++                    .get("tooltip")
++                    .and_then(Value::as_str)
++                    .unwrap_or("OpenChamber")
++                    .to_string();
++                match self.icons.get(&tray_id) {
++                    Some(tray) => match tray.set_tooltip(Some(tooltip)) {
++                        Ok(()) => json!({ "ok": true }),
++                        Err(error) => json!({ "ok": false, "reason": error.to_string() }),
++                    },
++                    None => json!({ "ok": false, "reason": "tray not found" }),
++                }
++            }
++            "tray:setTitle" => {
++                // Windows tray icons have no text title; keep the call a no-op.
++                json!({ "ok": true })
++            }
++            "tray:setContextMenu" => {
++                let items = params
++                    .get("items")
++                    .and_then(Value::as_array)
++                    .cloned()
++                    .unwrap_or_default();
++                let menu = build_menu(&items, &tray_id);
++                match self.icons.get(&tray_id) {
++                    Some(tray) => {
++                        tray.set_menu(Some(Box::new(menu)));
++                        json!({ "ok": true })
++                    }
++                    None => json!({ "ok": false, "reason": "tray not found" }),
++                }
++            }
++            "tray:popup" => json!({ "ok": true }),
++            "tray:destroy" => {
++                self.icons.remove(&tray_id);
++                json!({ "ok": true })
++            }
++            _ => json!({ "ok": false, "reason": "unknown tray method" }),
++        }
++    }
++}
+diff --git a/runtime/modules/tray.js b/runtime/modules/tray.js
+index 0957c06..cdddaf4 100644
+--- a/runtime/modules/tray.js
++++ b/runtime/modules/tray.js
+@@ -12,10 +12,44 @@ class Tray extends EventEmitter {
+     this._id = `tray_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+     this._image = image;
+     this._destroyed = false;
++    this._menuItems = new Map();
++    this._menuSeq = 0;
+     ctx.get()._trays = ctx.get()._trays || {};
+     ctx.get()._trays[this._id] = this;
+     ctx.get().rpc.call('tray:create', { id: this._id, image: image?.toDataURL?.() || image || null });
+   }
++  _serializeMenuItems(items) {
++    const out = [];
++    for (const item of items || []) {
++      if (!item) continue;
++      if (item.type === 'separator') {
++        out.push({ type: 'separator' });
++        continue;
++      }
++      const id = `mi_${++this._menuSeq}`;
++      this._menuItems.set(id, item);
++      const entry = {
++        id,
++        label: typeof item.label === 'string' ? item.label : '',
++        type: item.type || 'normal',
++        enabled: item.enabled !== false,
++      };
++      const children = item.submenu?.items;
++      if (Array.isArray(children) && children.length > 0) entry.submenu = this._serializeMenuItems(children);
++      out.push(entry);
++    }
++    return out;
++  }
++  /** host 菜单点击回传：tray:menu-click { id, commandId } */
++  _onMenuClick(commandId) {
++    const item = this._menuItems.get(String(commandId));
++    if (!item) return;
++    try {
++      item.click?.(item, undefined, undefined);
++    } catch (error) {
++      console.error('[elecmini:tray] menu click handler failed:', error);
++    }
++  }
+   setImage(image) {
+     this._image = image;
+     if (this._destroyed) return;
+@@ -31,7 +65,9 @@ class Tray extends EventEmitter {
+   }
+   setContextMenu(menu) {
+     if (this._destroyed) return;
+-    const items = (menu?.items || []).map((i) => ({ label: i.label, type: i.type, enabled: i.enabled, id: i.commandId }));
++    this._menuItems.clear();
++    this._menuSeq = 0;
++    const items = this._serializeMenuItems(menu?.items || []);
+     ctx.get().rpc.call('tray:setContextMenu', { id: this._id, items });
+   }
+   popUpContextMenu() { if (!this._destroyed) ctx.get().rpc.notify('tray:popup', { id: this._id }); }
+@@ -49,6 +85,10 @@ function bindTrayEvents(rpc) {
+     const t = ctx.get()._trays?.[id];
+     if (t) t._onClick(bounds);
+   });
++  rpc.on('tray:menu-click', ({ id, commandId } = {}) => {
++    const t = ctx.get()._trays?.[id];
++    if (t) t._onMenuClick(commandId);
++  });
+ }
+ 
+ module.exports = { Tray, bindTrayEvents };
